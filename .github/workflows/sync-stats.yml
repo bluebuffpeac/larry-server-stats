@@ -47,6 +47,15 @@ jobs:
             { id: "minecraft:adventure/kill_a_mob", icon: "⚔️", titleDe: "Erster Mob-Kill", titleEn: "First Mob Kill" }
           ];
 
+          async function dirHasStats(client, dirPath) {
+            try {
+              const items = await client.list(dirPath);
+              return items.some(i => i.isDirectory && i.name === "stats");
+            } catch {
+              return false;
+            }
+          }
+
           (async () => {
             if (!process.env.FTP_HOST || !process.env.FTP_USER || !process.env.FTP_PASS) {
               throw new Error("Fehlende GitHub Secrets: Bitte DATHOST_FTP_HOST, DATHOST_FTP_USER und DATHOST_FTP_PASS anlegen.");
@@ -72,11 +81,50 @@ jobs:
                 await client.access({ ...baseCfg, secure: true, secureOptions: { rejectUnauthorized: false } });
               }
 
-              const world = (process.env.WORLD_DIR || "world").trim();
-              await client.downloadTo(path.join(tmpDir, "usercache.json"), "usercache.json");
-              await client.downloadToDir(path.join(tmpDir, "stats"), `${world}/stats`);
+              const rootItems = await client.list("/");
+              console.log("Gefundene Eintraege im FTP-Root:", rootItems.map(i => i.name).join(", "));
+
+              let baseDir = "";
+              let worldDir = (process.env.WORLD_DIR || "").trim();
+
+              if (!rootItems.some(i => i.name === "usercache.json")) {
+                for (const item of rootItems.filter(i => i.isDirectory)) {
+                  const sub = await client.list(`/${item.name}`);
+                  if (sub.some(s => s.name === "usercache.json")) {
+                    baseDir = `/${item.name}`;
+                    break;
+                  }
+                }
+              }
+
+              const prefix = baseDir ? `${baseDir}/` : "";
+              const searchList = baseDir ? await client.list(baseDir) : rootItems;
+
+              if (!worldDir) {
+                if (await dirHasStats(client, `${prefix}world`)) {
+                  worldDir = `${prefix}world`;
+                } else {
+                  for (const item of searchList.filter(i => i.isDirectory)) {
+                    if (await dirHasStats(client, `${prefix}${item.name}`)) {
+                      worldDir = `${prefix}${item.name}`;
+                      break;
+                    }
+                  }
+                }
+              } else if (!worldDir.startsWith("/")) {
+                worldDir = `${prefix}${worldDir}`;
+              }
+
+              if (!worldDir) {
+                throw new Error("Konnte keinen Welt-Ordner mit 'stats'-Unterordner finden!");
+              }
+
+              console.log(`Nutze Server-Pfad '${prefix || "/"}' und Welt-Ordner '${worldDir}'`);
+              await client.downloadTo(path.join(tmpDir, "usercache.json"), `${prefix}usercache.json`);
+              await client.downloadToDir(path.join(tmpDir, "stats"), `${worldDir}/stats`);
+
               try {
-                await client.downloadToDir(path.join(tmpDir, "advancements"), `${world}/advancements`);
+                await client.downloadToDir(path.join(tmpDir, "advancements"), `${worldDir}/advancements`);
               } catch (e) {
                 console.log("Hinweis: advancements-Ordner uebersprungen:", e.message);
               }
@@ -262,3 +310,4 @@ jobs:
           git add stats.json
           git diff --staged --quiet || git commit -m "Auto-Update Minecraft Stats"
           git push
+
