@@ -47,13 +47,20 @@ jobs:
             { id: "minecraft:adventure/kill_a_mob", icon: "⚔️", titleDe: "Erster Mob-Kill", titleEn: "First Mob Kill" }
           ];
 
-          async function dirHasStats(client, dirPath) {
+          async function resolvePlayerDataParent(client, dirPath) {
             try {
               const items = await client.list(dirPath);
-              return items.some(i => i.isDirectory && i.name === "stats");
-            } catch {
-              return false;
-            }
+              if (items.some(i => i.isDirectory && i.name === "players")) {
+                const pItems = await client.list(`${dirPath}/players`);
+                if (pItems.some(i => i.isDirectory && i.name === "stats")) {
+                  return `${dirPath}/players`;
+                }
+              }
+              if (items.some(i => i.isDirectory && i.name === "stats")) {
+                return dirPath;
+              }
+            } catch {}
+            return null;
           }
 
           (async () => {
@@ -82,8 +89,6 @@ jobs:
               }
 
               const rootItems = await client.list("/");
-              console.log("Gefundene Eintraege im FTP-Root:", rootItems.map(i => i.name).join(", "));
-
               let baseDir = "";
               let worldDir = (process.env.WORLD_DIR || "").trim();
 
@@ -100,31 +105,30 @@ jobs:
               const prefix = baseDir ? `${baseDir}/` : "";
               const searchList = baseDir ? await client.list(baseDir) : rootItems;
 
-              if (!worldDir) {
-                if (await dirHasStats(client, `${prefix}world`)) {
-                  worldDir = `${prefix}world`;
-                } else {
+              let dataParent = null;
+              if (worldDir) {
+                const fullWorld = worldDir.startsWith("/") ? worldDir : `${prefix}${worldDir}`;
+                dataParent = await resolvePlayerDataParent(client, fullWorld);
+              } else {
+                dataParent = await resolvePlayerDataParent(client, `${prefix}world`);
+                if (!dataParent) {
                   for (const item of searchList.filter(i => i.isDirectory)) {
-                    if (await dirHasStats(client, `${prefix}${item.name}`)) {
-                      worldDir = `${prefix}${item.name}`;
-                      break;
-                    }
+                    dataParent = await resolvePlayerDataParent(client, `${prefix}${item.name}`);
+                    if (dataParent) break;
                   }
                 }
-              } else if (!worldDir.startsWith("/")) {
-                worldDir = `${prefix}${worldDir}`;
               }
 
-              if (!worldDir) {
-                throw new Error("Konnte keinen Welt-Ordner mit 'stats'-Unterordner finden!");
+              if (!dataParent) {
+                throw new Error("Konnte keinen 'stats'-Ordner unter world/players/stats oder world/stats finden!");
               }
 
-              console.log(`Nutze Server-Pfad '${prefix || "/"}' und Welt-Ordner '${worldDir}'`);
+              console.log(`Nutze usercache '${prefix}usercache.json' und Spielerdaten '${dataParent}'`);
               await client.downloadTo(path.join(tmpDir, "usercache.json"), `${prefix}usercache.json`);
-              await client.downloadToDir(path.join(tmpDir, "stats"), `${worldDir}/stats`);
+              await client.downloadToDir(path.join(tmpDir, "stats"), `${dataParent}/stats`);
 
               try {
-                await client.downloadToDir(path.join(tmpDir, "advancements"), `${worldDir}/advancements`);
+                await client.downloadToDir(path.join(tmpDir, "advancements"), `${dataParent}/advancements`);
               } catch (e) {
                 console.log("Hinweis: advancements-Ordner uebersprungen:", e.message);
               }
@@ -310,4 +314,5 @@ jobs:
           git add stats.json
           git diff --staged --quiet || git commit -m "Auto-Update Minecraft Stats"
           git push
+
 
