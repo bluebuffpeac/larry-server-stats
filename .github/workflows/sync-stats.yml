@@ -2,11 +2,7 @@ name: Sync Minecraft Stats from DatHost
 
 on:
 schedule:
-# Läuft automatisch alle 30 Minuten
 - cron: '*/30 * * * *'
-
-Erlaubt auch manuelles Starten per Klick auf "Run workflow" in GitHub
-
 workflow_dispatch:
 
 permissions:
@@ -16,18 +12,18 @@ jobs:
 sync:
 runs-on: ubuntu-latest
 steps:
-- name: Repository auschecken
+- name: Checkout repository
 uses: actions/checkout@v4
 
-  - name: Node.js einrichten
+  - name: Setup Node.js
     uses: actions/setup-node@v4
     with:
       node-version: '20'
 
-  - name: FTP-Client installieren
+  - name: Install FTP client
     run: npm install --no-save basic-ftp
 
-  - name: Stats & Advancements von DatHost abrufen und auswerten
+  - name: Fetch and parse DatHost stats
     env:
       FTP_HOST: ${{ secrets.DATHOST_FTP_HOST }}
       FTP_PORT: ${{ secrets.DATHOST_FTP_PORT }}
@@ -82,7 +78,7 @@ uses: actions/checkout@v4
           try {
             await client.downloadToDir(path.join(tmpDir, "advancements"), `${world}/advancements`);
           } catch (e) {
-            console.log("Hinweis: advancements-Ordner übersprungen:", e.message);
+            console.log("Hinweis: advancements-Ordner uebersprungen:", e.message);
           }
         } finally {
           client.close();
@@ -259,7 +255,7 @@ uses: actions/checkout@v4
       })();
       EOF
 
-  - name: Aktualisierte stats.json committen & pushen
+  - name: Commit and push stats.json
     run: |
       git config user.name "github-actions[bot]"
       git config user.email "github-actions[bot]@users.noreply.github.com"
