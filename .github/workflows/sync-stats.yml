@@ -1,3 +1,24 @@
+name: Sync Minecraft Stats from DatHost
+
+on:
+schedule:
+# Läuft automatisch alle 30 Minuten
+- cron: '*/30 * * * *'
+
+Erlaubt auch manuelles Starten per Klick auf "Run workflow" in GitHub
+
+workflow_dispatch:
+
+permissions:
+contents: write
+
+jobs:
+sync:
+runs-on: ubuntu-latest
+steps:
+- name: Repository auschecken
+uses: actions/checkout@v4
+
   - name: Node.js einrichten
     uses: actions/setup-node@v4
     with:
@@ -41,13 +62,19 @@
         fs.mkdirSync(path.join(tmpDir, "advancements"), { recursive: true });
 
         try {
-          await client.access({
+          const baseCfg = {
             host: process.env.FTP_HOST.trim(),
             port: Number(process.env.FTP_PORT) || 21,
             user: process.env.FTP_USER.trim(),
-            password: process.env.FTP_PASS,
-            secure: false
-          });
+            password: process.env.FTP_PASS
+          };
+
+          try {
+            await client.access({ ...baseCfg, secure: false });
+          } catch (e) {
+            console.log("Standard-FTP fehlgeschlagen, versuche FTPS (TLS)...", e.message);
+            await client.access({ ...baseCfg, secure: true, secureOptions: { rejectUnauthorized: false } });
+          }
 
           const world = (process.env.WORLD_DIR || "world").trim();
           await client.downloadTo(path.join(tmpDir, "usercache.json"), "usercache.json");
