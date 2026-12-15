@@ -1,318 +1,344 @@
 name: Sync Minecraft Stats from DatHost
 
 on:
-  schedule:
-    - cron: '*/30 * * * *'
-  workflow_dispatch:
+schedule:
+- cron: '*/30 * * * *'
+workflow_dispatch:
 
 permissions:
-  contents: write
+contents: write
 
 jobs:
-  sync:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+sync:
+runs-on: ubuntu-latest
+steps:
+- name: Checkout repository
+uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
+  - name: Setup Node.js
+    uses: actions/setup-node@v4
+    with:
+      node-version: '20'
 
-      - name: Install FTP client
-        run: npm install --no-save basic-ftp
+  - name: Install FTP client
+    run: npm install --no-save basic-ftp
 
-      - name: Fetch and parse DatHost stats
-        env:
-          FTP_HOST: ${{ secrets.DATHOST_FTP_HOST }}
-          FTP_PORT: ${{ secrets.DATHOST_FTP_PORT }}
-          FTP_USER: ${{ secrets.DATHOST_FTP_USER }}
-          FTP_PASS: ${{ secrets.DATHOST_FTP_PASS }}
-          WORLD_DIR: ${{ secrets.DATHOST_WORLD_DIR }}
-        run: |
-          node << 'EOF'
-          const ftp = require("basic-ftp");
-          const fs = require("fs");
-          const path = require("path");
+  - name: Fetch and parse DatHost stats
+    env:
+      FTP_HOST: ${{ secrets.DATHOST_FTP_HOST }}
+      FTP_PORT: ${{ secrets.DATHOST_FTP_PORT }}
+      FTP_USER: ${{ secrets.DATHOST_FTP_USER }}
+      FTP_PASS: ${{ secrets.DATHOST_FTP_PASS }}
+      WORLD_DIR: ${{ secrets.DATHOST_WORLD_DIR }}
+    run: |
+      node << 'EOF'
+      const ftp = require("basic-ftp");
+      const fs = require("fs");
+      const path = require("path");
 
-          const MILESTONES = [
-            { id: "minecraft:story/mine_diamond", icon: "💎", titleDe: "Erster Diamant", titleEn: "First Diamond" },
-            { id: "minecraft:story/enter_the_nether", icon: "🔥", titleDe: "Erster im Nether", titleEn: "First in Nether" },
-            { id: "minecraft:nether/find_fortress", icon: "🏰", titleDe: "Netherfestung gefunden", titleEn: "Nether Fortress Found" },
-            { id: "minecraft:story/enter_the_end", icon: "🌌", titleDe: "Erster im End", titleEn: "First in The End" },
-            { id: "minecraft:end/kill_dragon", icon: "🐉", titleDe: "Enderdrache besiegt", titleEn: "Ender Dragon Slain" },
-            { id: "minecraft:end/elytra", icon: "🪽", titleDe: "Erste Elytra", titleEn: "First Elytra" },
-            { id: "minecraft:nether/summon_wither", icon: "☠️", titleDe: "Wither beschworen", titleEn: "Wither Summoned" },
-            { id: "minecraft:adventure/kill_a_mob", icon: "⚔️", titleDe: "Erster Mob-Kill", titleEn: "First Mob Kill" }
-          ];
+      const MILESTONES = [
+        { id: "minecraft:story/mine_diamond", icon: "💎", titleDe: "Erster Diamant", titleEn: "First Diamond" },
+        { id: "minecraft:story/enter_the_nether", icon: "🔥", titleDe: "Erster im Nether", titleEn: "First in Nether" },
+        { id: "minecraft:nether/find_fortress", icon: "🏰", titleDe: "Netherfestung gefunden", titleEn: "Nether Fortress Found" },
+        { id: "minecraft:story/enter_the_end", icon: "🌌", titleDe: "Erster im End", titleEn: "First in the End" },
+        { id: "minecraft:end/kill_dragon", icon: "🐉", titleDe: "Enderdrache besiegt", titleEn: "Ender Dragon Slain" },
+        { id: "minecraft:end/elytra", icon: "🪽", titleDe: "Erste Elytra", titleEn: "First Elytra" },
+        { id: "minecraft:nether/summon_wither", icon: "💀", titleDe: "Wither beschworen", titleEn: "Wither Summoned" },
+        { id: "minecraft:adventure/hero_of_the_village", icon: "🚩", titleDe: "Held des Dorfes", titleEn: "Hero of the Village" }
+      ];
 
-          async function resolvePlayerDataParent(client, dirPath) {
-            try {
-              const items = await client.list(dirPath);
-              if (items.some(i => i.isDirectory && i.name === "players")) {
-                const pItems = await client.list(`${dirPath}/players`);
-                if (pItems.some(i => i.isDirectory && i.name === "stats")) {
-                  return `${dirPath}/players`;
-                }
-              }
-              if (items.some(i => i.isDirectory && i.name === "stats")) {
-                return dirPath;
-              }
-            } catch {}
-            return null;
+      const TOTAL_VANILLA_ADVANCEMENTS = 122;
+
+      async function connectFtp() {
+        const configs = [
+          { secure: false },
+          { secure: true, secureOptions: { rejectUnauthorized: false } }
+        ];
+        let lastErr;
+        for (const cfg of configs) {
+          const client = new ftp.Client(30000);
+          try {
+            await client.access({
+              host: process.env.FTP_HOST,
+              port: Number(process.env.FTP_PORT || 21),
+              user: process.env.FTP_USER,
+              password: process.env.FTP_PASS,
+              ...cfg
+            });
+            return client;
+          } catch (err) {
+            lastErr = err;
+            client.close();
+          }
+        }
+        throw lastErr;
+      }
+
+      async function safeList(client, dir) {
+        try {
+          return await client.list(dir || "/");
+        } catch {
+          return [];
+        }
+      }
+
+      async function findStatsFolders(client, worldDir) {
+        const candidates = [
+          {
+            stats: `${worldDir}/players/stats`,
+            adv: `${worldDir}/players/advancements`
+          },
+          {
+            stats: `${worldDir}/stats`,
+            adv: `${worldDir}/advancements`
+          }
+        ];
+        for (const c of candidates) {
+          const items = await safeList(client, c.stats);
+          if (items.length > 0) return c;
+        }
+        return null;
+      }
+
+      (async () => {
+        const client = await connectFtp();
+        const tmpDir = ".tmp_mc_data";
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+        fs.mkdirSync(path.join(tmpDir, "stats"), { recursive: true });
+        fs.mkdirSync(path.join(tmpDir, "advancements"), { recursive: true });
+
+        try {
+          const rootItems = await safeList(client, "/");
+          console.log("Gefundene Eintraege im FTP-Root:", rootItems.map(i => i.name).join(", "));
+
+          let baseDir = "";
+          if (!rootItems.some(i => i.name === "usercache.json")) {
+            const mcItems = await safeList(client, "/minecraft");
+            if (mcItems.some(i => i.name === "usercache.json")) {
+              baseDir = "/minecraft";
+            }
           }
 
-          (async () => {
-            if (!process.env.FTP_HOST || !process.env.FTP_USER || !process.env.FTP_PASS) {
-              throw new Error("Fehlende GitHub Secrets: Bitte DATHOST_FTP_HOST, DATHOST_FTP_USER und DATHOST_FTP_PASS anlegen.");
+          await client.downloadTo(path.join(tmpDir, "usercache.json"), `${baseDir}/usercache.json`);
+
+          const customWorld = (process.env.WORLD_DIR || "").trim().replace(/^\/+|\/+$/g, "");
+          const worldCandidates = [];
+          if (customWorld) {
+            worldCandidates.push(customWorld.startsWith("/") ? customWorld : `${baseDir}/${customWorld}`);
+          }
+          worldCandidates.push(`${baseDir}/world`);
+
+          const baseItems = await safeList(client, baseDir || "/");
+          for (const entry of baseItems) {
+            if (entry.isDirectory && !["logs", "plugins", "config", "cache", "libraries", "versions"].includes(entry.name)) {
+              const p = `${baseDir}/${entry.name}`;
+              if (!worldCandidates.includes(p)) worldCandidates.push(p);
             }
+          }
 
-            const client = new ftp.Client();
-            const tmpDir = "./tmp_mc";
-            fs.mkdirSync(path.join(tmpDir, "stats"), { recursive: true });
-            fs.mkdirSync(path.join(tmpDir, "advancements"), { recursive: true });
+          let found = null;
+          for (const wDir of worldCandidates) {
+            found = await findStatsFolders(client, wDir);
+            if (found) {
+              console.log("Nutze Stats-Ordner:", found.stats);
+              break;
+            }
+          }
 
-            try {
-              const baseCfg = {
-                host: process.env.FTP_HOST.trim(),
-                port: Number(process.env.FTP_PORT) || 21,
-                user: process.env.FTP_USER.trim(),
-                password: process.env.FTP_PASS
-              };
+          if (!found) {
+            throw new Error("Konnte keinen Welt-Ordner mit 'stats'-Unterordner finden!");
+          }
 
-              try {
-                await client.access({ ...baseCfg, secure: false });
-              } catch (e) {
-                console.log("Standard-FTP fehlgeschlagen, versuche FTPS (TLS)...", e.message);
-                await client.access({ ...baseCfg, secure: true, secureOptions: { rejectUnauthorized: false } });
-              }
+          await client.downloadToDir(path.join(tmpDir, "stats"), found.stats);
+          try {
+            await client.downloadToDir(path.join(tmpDir, "advancements"), found.adv);
+          } catch {
+            console.log("Hinweis: Kein Advancements-Ordner gefunden, wird uebersprungen.");
+          }
+        } finally {
+          client.close();
+        }
 
-              const rootItems = await client.list("/");
-              let baseDir = "";
-              let worldDir = (process.env.WORLD_DIR || "").trim();
+        const cache = JSON.parse(fs.readFileSync(path.join(tmpDir, "usercache.json"), "utf8"));
+        const nameByUuid = Object.fromEntries(cache.map(c => [c.uuid, c.name]));
 
-              if (!rootItems.some(i => i.name === "usercache.json")) {
-                for (const item of rootItems.filter(i => i.isDirectory)) {
-                  const sub = await client.list(`/${item.name}`);
-                  if (sub.some(s => s.name === "usercache.json")) {
-                    baseDir = `/${item.name}`;
-                    break;
-                  }
+        const firstHits = {};
+        const players = [];
+
+        for (const file of fs.readdirSync(path.join(tmpDir, "stats"))) {
+          if (!file.endsWith(".json")) continue;
+          const uuid = file.replace(".json", "");
+          const name = nameByUuid[uuid];
+          if (!name) continue;
+
+          const raw = JSON.parse(fs.readFileSync(path.join(tmpDir, "stats", file), "utf8"));
+          const s = raw.stats || {};
+          const c = s["minecraft:custom"] || {};
+          const m = s["minecraft:mined"] || {};
+          const k = s["minecraft:killed"] || {};
+          const cr = s["minecraft:crafted"] || {};
+          const u = s["minecraft:used"] || {};
+          const b = s["minecraft:broken"] || {};
+          const kb = s["minecraft:killed_by"] || {};
+
+          const sumObj = o => Object.values(o).reduce((a, v) => a + v, 0);
+          const cleanName = id => id.replace(/^minecraft:/, "").replace(/_/g, " ").replace(/\b\w/g, l => l.toUpperCase());
+          const topN = (o, n = 5) => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, n).map(([id, v]) => [cleanName(id), v]);
+
+          let advPct = null, advCount = 0, advTotal = TOTAL_VANILLA_ADVANCEMENTS;
+          const advPath = path.join(tmpDir, "advancements", file);
+          if (fs.existsSync(advPath)) {
+            const adv = JSON.parse(fs.readFileSync(advPath, "utf8"));
+            for (const [advId, entry] of Object.entries(adv)) {
+              if (advId === "DataVersion" || advId.includes(":recipes/")) continue;
+              if (entry && entry.done) {
+                advCount++;
+                const dates = Object.values(entry.criteria || {}).map(d => Date.parse(d)).filter(Boolean);
+                const doneAt = dates.length ? Math.min(...dates) : null;
+                if (doneAt && (!firstHits[advId] || doneAt < firstHits[advId].ts)) {
+                  firstHits[advId] = { ts: doneAt, player: name, uuid };
                 }
               }
-
-              const prefix = baseDir ? `${baseDir}/` : "";
-              const searchList = baseDir ? await client.list(baseDir) : rootItems;
-
-              let dataParent = null;
-              if (worldDir) {
-                const fullWorld = worldDir.startsWith("/") ? worldDir : `${prefix}${worldDir}`;
-                dataParent = await resolvePlayerDataParent(client, fullWorld);
-              } else {
-                dataParent = await resolvePlayerDataParent(client, `${prefix}world`);
-                if (!dataParent) {
-                  for (const item of searchList.filter(i => i.isDirectory)) {
-                    dataParent = await resolvePlayerDataParent(client, `${prefix}${item.name}`);
-                    if (dataParent) break;
-                  }
-                }
-              }
-
-              if (!dataParent) {
-                throw new Error("Konnte keinen 'stats'-Ordner unter world/players/stats oder world/stats finden!");
-              }
-
-              console.log(`Nutze usercache '${prefix}usercache.json' und Spielerdaten '${dataParent}'`);
-              await client.downloadTo(path.join(tmpDir, "usercache.json"), `${prefix}usercache.json`);
-              await client.downloadToDir(path.join(tmpDir, "stats"), `${dataParent}/stats`);
-
-              try {
-                await client.downloadToDir(path.join(tmpDir, "advancements"), `${dataParent}/advancements`);
-              } catch (e) {
-                console.log("Hinweis: advancements-Ordner uebersprungen:", e.message);
-              }
-            } finally {
-              client.close();
             }
+            const effectiveTotal = Math.max(TOTAL_VANILLA_ADVANCEMENTS, advCount);
+            advTotal = effectiveTotal;
+            advPct = Math.min(100, Math.round((advCount / effectiveTotal) * 1000) / 10);
+          }
 
-            const cache = JSON.parse(fs.readFileSync(path.join(tmpDir, "usercache.json"), "utf8"));
-            const nameByUuid = Object.fromEntries(cache.map(c => [c.uuid, c.name]));
+          const km = v => Math.round(((v || 0) / 100000) * 100) / 100;
+          const logs = ["oak_log","spruce_log","birch_log","jungle_log","acacia_log","dark_oak_log","mangrove_log","cherry_log","pale_oak_log"]
+            .reduce((acc, id) => acc + (m["minecraft:" + id] || 0), 0);
 
-            const firstHits = {};
-            const players = [];
+          players.push({
+            u: uuid,
+            n: name,
+            ps: Math.round((c["minecraft:play_time"] || 0) / 20),
+            d: c["minecraft:deaths"] || 0,
+            mk: c["minecraft:mob_kills"] || 0,
+            pk: c["minecraft:player_kills"] || 0,
+            tr: c["minecraft:traded_with_villager"] || 0,
+            fk: km(c["minecraft:walk_one_cm"]),
+            ek: km(c["minecraft:aviate_one_cm"]),
+            bk: km(c["minecraft:boat_one_cm"]),
+            hk: km(c["minecraft:horse_one_cm"]),
+            gk: km(c["minecraft:happy_ghast_one_cm"]),
+            sk: km(c["minecraft:swim_one_cm"]),
+            tm: sumObj(m),
+            tc: sumObj(cr),
+            tu: sumObj(u),
+            tb: sumObj(b),
+            do: (m["minecraft:diamond_ore"] || 0) + (m["minecraft:deepslate_diamond_ore"] || 0),
+            ad: m["minecraft:ancient_debris"] || 0,
+            jp: c["minecraft:jump"] || 0,
+            ch: c["minecraft:open_chest"] || 0,
+            sh: c["minecraft:open_shulker_box"] || 0,
+            ec: c["minecraft:open_enderchest"] || 0,
+            sl: c["minecraft:sleep_in_bed"] || 0,
+            dd: Math.round(((c["minecraft:damage_dealt"] || 0) / 20) * 10) / 10,
+            dt: Math.round(((c["minecraft:damage_taken"] || 0) / 20) * 10) / 10,
+            fc: c["minecraft:fish_caught"] || 0,
+            ab: c["minecraft:animals_bred"] || 0,
+            rw: c["minecraft:raid_win"] || 0,
+            en: c["minecraft:enchant_item"] || 0,
+            sn: Math.round((c["minecraft:sneak_time"] || 0) / 20),
+            sd: Math.round((c["minecraft:time_since_death"] || 0) / 20),
+            jn: c["minecraft:leave_game"] || 0,
+            ap: advPct,
+            ac: advCount,
+            at: advTotal,
+            bo: [k["minecraft:wither"] || 0, k["minecraft:warden"] || 0, k["minecraft:elder_guardian"] || 0, k["minecraft:ender_dragon"] || 0],
+            sp: [
+              k["minecraft:wither_skeleton"] || 0,
+              k["minecraft:enderman"] || 0,
+              k["minecraft:silverfish"] || 0,
+              k["minecraft:creeper"] || 0,
+              u["minecraft:bone_meal"] || 0,
+              u["minecraft:firework_rocket"] || 0,
+              m["minecraft:lectern"] || 0,
+              cr["minecraft:stick"] || 0
+            ],
+            fn: [
+              u["minecraft:rotten_flesh"] || 0,
+              u["minecraft:egg"] || 0,
+              u["minecraft:tnt"] || 0,
+              u["minecraft:flint_and_steel"] || 0,
+              km(c["minecraft:fall_one_cm"]),
+              km(c["minecraft:pig_one_cm"]),
+              c["minecraft:eat_cake_slice"] || 0,
+              c["minecraft:bell_ring"] || 0,
+              (c["minecraft:play_noteblock"] || 0) + (c["minecraft:tune_noteblock"] || 0),
+              u["minecraft:spyglass"] || 0,
+              u["minecraft:goat_horn"] || 0,
+              u["minecraft:bedrock"] || 0,
+              k["minecraft:villager"] || 0,
+              k["minecraft:iron_golem"] || 0,
+              0, 0,
+              k["minecraft:salmon"] || 0,
+              (s["minecraft:dropped"] || {})["minecraft:ender_pearl"] || 0,
+              [
+                "cooked_beef","cooked_porkchop","cooked_chicken","cooked_mutton","cooked_salmon",
+                "cooked_cod","bread","golden_carrot","golden_apple","baked_potato","apple","melon_slice"
+              ].reduce((acc, id) => acc + (u["minecraft:" + id] || 0), 0),
+              u["minecraft:water_bucket"] || 0,
+              logs,
+              m["minecraft:obsidian"] || 0,
+              0,
+              (u["minecraft:trial_key"] || 0) + (u["minecraft:ominous_trial_key"] || 0),
+              u["minecraft:totem_of_undying"] || 0,
+              Math.round(((c["minecraft:damage_blocked_by_shield"] || 0) / 20) * 10) / 10,
+              u["minecraft:torch"] || 0,
+              (m["minecraft:dirt"] || 0) + (m["minecraft:grass_block"] || 0),
+              u["minecraft:bow"] || 0,
+              u["minecraft:trident"] || 0,
+              u["minecraft:wind_charge"] || 0,
+              c["minecraft:inspect_furnace"] || 0,
+              k["minecraft:wandering_trader"] || 0,
+              k["minecraft:bat"] || 0
+            ],
+            m5: topN(m),
+            k5: topN(k),
+            c5: topN(cr),
+            u5: topN(u),
+            kb: topN(kb, 10)
+          });
+        }
 
-            for (const file of fs.readdirSync(path.join(tmpDir, "stats"))) {
-              if (!file.endsWith(".json")) continue;
-              const uuid = file.replace(".json", "");
-              const name = nameByUuid[uuid];
-              if (!name) continue;
+        players.sort((a, b) => b.ps - a.ps);
 
-              const raw = JSON.parse(fs.readFileSync(path.join(tmpDir, "stats", file), "utf8"));
-              const s = raw.stats || {};
-              const c = s["minecraft:custom"] || {};
-              const m = s["minecraft:mined"] || {};
-              const k = s["minecraft:killed"] || {};
-              const cr = s["minecraft:crafted"] || {};
-              const u = s["minecraft:used"] || {};
-              const b = s["minecraft:broken"] || {};
-              const kb = s["minecraft:killed_by"] || {};
+        const fmtDate = ts => {
+          const d = new Date(ts);
+          return d.toLocaleString("de-DE", { timeZone: "Europe/Berlin", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+        };
 
-              const sumObj = o => Object.values(o).reduce((a, v) => a + v, 0);
-              const cleanName = id => id.replace(/^minecraft:/, "").replace(/_/g, " ").replace(/\b\w/g, l => l.toUpperCase());
-              const topN = (o, n = 5) => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, n).map(([id, v]) => [cleanName(id), v]);
+        const serverFirsts = MILESTONES.filter(ms => firstHits[ms.id]).map(ms => ({
+          icon: ms.icon,
+          titleDe: ms.titleDe,
+          titleEn: ms.titleEn,
+          player: firstHits[ms.id].player,
+          uuid: firstHits[ms.id].uuid,
+          date: fmtDate(firstHits[ms.id].ts)
+        }));
 
-              let advPct = null, advCount = 0, advTotal = 0;
-              const advPath = path.join(tmpDir, "advancements", file);
-              if (fs.existsSync(advPath)) {
-                const adv = JSON.parse(fs.readFileSync(advPath, "utf8"));
-                for (const [advId, entry] of Object.entries(adv)) {
-                  if (advId === "DataVersion" || advId.includes(":recipes/")) continue;
-                  advTotal++;
-                  if (entry && entry.done) {
-                    advCount++;
-                    const dates = Object.values(entry.criteria || {}).map(d => Date.parse(d)).filter(Boolean);
-                    const doneAt = dates.length ? Math.min(...dates) : null;
-                    if (doneAt && (!firstHits[advId] || doneAt < firstHits[advId].ts)) {
-                      firstHits[advId] = { ts: doneAt, player: name, uuid };
-                    }
-                  }
-                }
-                if (advTotal > 0) advPct = Math.round((advCount / advTotal) * 1000) / 10;
-              }
+        const out = {
+          updatedAt: fmtDate(Date.now()),
+          players,
+          serverFirsts
+        };
 
-              const km = v => Math.round(((v || 0) / 100000) * 100) / 100;
-              const logs = ["oak_log","spruce_log","birch_log","jungle_log","acacia_log","dark_oak_log","mangrove_log","cherry_log","pale_oak_log"]
-                .reduce((acc, id) => acc + (m["minecraft:" + id] || 0), 0);
+        fs.writeFileSync("stats.json", JSON.stringify(out));
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+        console.log(`Fertig: ${players.length} Spieler und ${serverFirsts.length} Server-Firsts aktualisiert.`);
+      })();
+      EOF
 
-              players.push({
-                u: uuid,
-                n: name,
-                ps: Math.round((c["minecraft:play_time"] || 0) / 20),
-                d: c["minecraft:deaths"] || 0,
-                mk: c["minecraft:mob_kills"] || 0,
-                pk: c["minecraft:player_kills"] || 0,
-                tr: c["minecraft:traded_with_villager"] || 0,
-                fk: km(c["minecraft:walk_one_cm"]),
-                ek: km(c["minecraft:aviate_one_cm"]),
-                bk: km(c["minecraft:boat_one_cm"]),
-                hk: km(c["minecraft:horse_one_cm"]),
-                gk: km(c["minecraft:happy_ghast_one_cm"]),
-                sk: km(c["minecraft:swim_one_cm"]),
-                tm: sumObj(m),
-                tc: sumObj(cr),
-                tu: sumObj(u),
-                tb: sumObj(b),
-                do: (m["minecraft:diamond_ore"] || 0) + (m["minecraft:deepslate_diamond_ore"] || 0),
-                ad: m["minecraft:ancient_debris"] || 0,
-                jp: c["minecraft:jump"] || 0,
-                ch: c["minecraft:open_chest"] || 0,
-                sh: c["minecraft:open_shulker_box"] || 0,
-                ec: c["minecraft:open_enderchest"] || 0,
-                sl: c["minecraft:sleep_in_bed"] || 0,
-                dd: Math.round(((c["minecraft:damage_dealt"] || 0) / 20) * 10) / 10,
-                dt: Math.round(((c["minecraft:damage_taken"] || 0) / 20) * 10) / 10,
-                fc: c["minecraft:fish_caught"] || 0,
-                ab: c["minecraft:animals_bred"] || 0,
-                rw: c["minecraft:raid_win"] || 0,
-                en: c["minecraft:enchant_item"] || 0,
-                sn: Math.round((c["minecraft:sneak_time"] || 0) / 20),
-                sd: Math.round((c["minecraft:time_since_death"] || 0) / 20),
-                jn: c["minecraft:leave_game"] || 0,
-                ap: advPct,
-                ac: advCount,
-                at: advTotal,
-                bo: [k["minecraft:wither"] || 0, k["minecraft:warden"] || 0, k["minecraft:elder_guardian"] || 0, k["minecraft:ender_dragon"] || 0],
-                sp: [
-                  k["minecraft:wither_skeleton"] || 0,
-                  k["minecraft:enderman"] || 0,
-                  k["minecraft:silverfish"] || 0,
-                  k["minecraft:creeper"] || 0,
-                  u["minecraft:bone_meal"] || 0,
-                  u["minecraft:firework_rocket"] || 0,
-                  m["minecraft:lectern"] || 0,
-                  cr["minecraft:stick"] || 0
-                ],
-                fn: [
-                  u["minecraft:rotten_flesh"] || 0,
-                  u["minecraft:egg"] || 0,
-                  u["minecraft:tnt"] || 0,
-                  u["minecraft:flint_and_steel"] || 0,
-                  km(c["minecraft:fall_one_cm"]),
-                  km(c["minecraft:pig_one_cm"]),
-                  c["minecraft:eat_cake_slice"] || 0,
-                  c["minecraft:bell_ring"] || 0,
-                  (c["minecraft:play_noteblock"] || 0) + (c["minecraft:tune_noteblock"] || 0),
-                  u["minecraft:spyglass"] || 0,
-                  u["minecraft:goat_horn"] || 0,
-                  u["minecraft:bedrock"] || 0,
-                  k["minecraft:villager"] || 0,
-                  k["minecraft:iron_golem"] || 0,
-                  0, 0,
-                  k["minecraft:salmon"] || 0,
-                  (s["minecraft:dropped"] || {})["minecraft:ender_pearl"] || 0,
-                  [
-                    "cooked_beef","cooked_porkchop","cooked_chicken","cooked_mutton","cooked_salmon",
-                    "cooked_cod","bread","golden_carrot","golden_apple","baked_potato","apple","melon_slice"
-                  ].reduce((acc, id) => acc + (u["minecraft:" + id] || 0), 0),
-                  u["minecraft:water_bucket"] || 0,
-                  logs,
-                  m["minecraft:obsidian"] || 0,
-                  0,
-                  (u["minecraft:trial_key"] || 0) + (u["minecraft:ominous_trial_key"] || 0),
-                  u["minecraft:totem_of_undying"] || 0,
-                  Math.round(((c["minecraft:damage_blocked_by_shield"] || 0) / 20) * 10) / 10,
-                  u["minecraft:torch"] || 0,
-                  (m["minecraft:dirt"] || 0) + (m["minecraft:grass_block"] || 0),
-                  u["minecraft:bow"] || 0,
-                  u["minecraft:trident"] || 0,
-                  u["minecraft:wind_charge"] || 0,
-                  c["minecraft:inspect_furnace"] || 0,
-                  k["minecraft:wandering_trader"] || 0,
-                  k["minecraft:bat"] || 0
-                ],
-                m5: topN(m),
-                k5: topN(k),
-                c5: topN(cr),
-                u5: topN(u),
-                kb: topN(kb, 10)
-              });
-            }
-
-            players.sort((a, b) => b.ps - a.ps);
-
-            const fmtDate = ts => {
-              const d = new Date(ts);
-              return d.toLocaleString("de-DE", { timeZone: "Europe/Berlin", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
-            };
-
-            const serverFirsts = MILESTONES.filter(ms => firstHits[ms.id]).map(ms => ({
-              icon: ms.icon,
-              titleDe: ms.titleDe,
-              titleEn: ms.titleEn,
-              player: firstHits[ms.id].player,
-              uuid: firstHits[ms.id].uuid,
-              date: fmtDate(firstHits[ms.id].ts)
-            }));
-
-            const out = {
-              updatedAt: fmtDate(Date.now()),
-              players,
-              serverFirsts
-            };
-
-            fs.writeFileSync("stats.json", JSON.stringify(out));
-            fs.rmSync(tmpDir, { recursive: true, force: true });
-            console.log(`Fertig: ${players.length} Spieler und ${serverFirsts.length} Server-Firsts aktualisiert.`);
-          })();
-          EOF
-
-      - name: Commit and push stats.json
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add stats.json
-          git diff --staged --quiet || git commit -m "Auto-Update Minecraft Stats"
-          git push
-
-
+  - name: Commit and push updated stats.json
+    run: |
+      git config user.name "github-actions[bot]"
+      git config user.email "github-actions[bot]@users.noreply.github.com"
+      git add stats.json
+      if git diff --staged --quiet; then
+        echo "Keine Aenderungen an stats.json"
+      else
+        git commit -m "chore: update server stats"
+        git push
+      fi
